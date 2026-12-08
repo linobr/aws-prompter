@@ -19,20 +19,14 @@ Läuft lokal mit Node.js 22 oder neuer. **Heute nur Lesezugriff.** Die App erste
    cd aws-prompter
    ```
 
-2. Solange [PR #1](https://github.com/linobr/aws-prompter/pull/1) noch offen ist, wechsle auf den Entwicklungsbranch. Nach dem Merge kannst du diesen Schritt überspringen.
-
-   ```sh
-   git switch --track origin/codex/aws-cockpit-mvp
-   ```
-
-3. Installiere die Abhängigkeiten und starte die App.
+2. Installiere die Abhängigkeiten und starte die App.
 
    ```sh
    npm ci
    npm run dev
    ```
 
-4. Öffne [http://127.0.0.1:3000](http://127.0.0.1:3000) und wähle **Demo verwenden**. Probiere im Chat beispielsweise «Was braucht meine Aufmerksamkeit?»
+3. Öffne [http://127.0.0.1:3000](http://127.0.0.1:3000) und wähle **Demo verwenden**. Probiere im Chat beispielsweise «Was braucht meine Aufmerksamkeit?»
 
 ## Demo oder Live
 
