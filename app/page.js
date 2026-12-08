@@ -240,7 +240,7 @@ export default function Home() {
             </section>
           </section>
 
-          <section className="assistant panel" aria-labelledby="assistant-title">
+          <section className="assistant-panel panel" aria-labelledby="assistant-title">
             <div className="assistant-heading"><span className="assistant-icon"><Icon name="spark" size={20} /></span><div><h2 id="assistant-title">AWS-Assistent</h2><p>{provider === 'openai' ? 'OpenAI' : provider === 'demo' || isDemo ? 'Demo-Assistent' : 'Lesezugriff'}</p></div></div>
             <div className="chat-scroll" ref={chatScroll} role="log" aria-label="Chatverlauf" aria-live="polite">
               {messages.length === 0 ? <div className="chat-empty">
