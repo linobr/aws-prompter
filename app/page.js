@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import SettingsDialog from './settings-dialog';
 
 const icons = {
   cube: <><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9m-4-15.75 8 4.5"/></>,
@@ -14,6 +15,7 @@ const icons = {
   arrow: <path d="M4 12h15m-6-6 6 6-6 6"/>,
   up: <path d="M12 20V4m-6 6 6-6 6 6"/>,
   spark: <><path d="M12 2c1.3 5.6 3.4 7.7 9 9-5.6 1.3-7.7 3.4-9 9-1.3-5.6-3.4-7.7-9-9 5.6-1.3 7.7-3.4 9-9Z"/><path d="M20 16v6m-3-3h6"/></>,
+  user: <><circle cx="12" cy="7.5" r="3.3" /><path d="M5 20v-1.5a4.5 4.5 0 0 1 4.5-4.5h5a4.5 4.5 0 0 1 4.5 4.5V20" /></>,
 };
 
 const resources = [
@@ -95,29 +97,68 @@ export default function Home() {
   const [pending, setPending] = useState(false);
   const [chatError, setChatError] = useState('');
   const [provider, setProvider] = useState(null);
-  const chatLock = useRef(false);
+  const [settings, setSettings] = useState(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [settingsReadError, setSettingsReadError] = useState('');
+  const [onboardingPending, setOnboardingPending] = useState(false);
+  const [onboardingError, setOnboardingError] = useState('');
+  const [settingsFeedback, setSettingsFeedback] = useState('');
+  const overviewRequest = useRef(null);
+  const settingsRequest = useRef(null);
+  const chatRequest = useRef(null);
+  const settingsButton = useRef(null);
+  const settingsOpener = useRef(null);
   const chatScroll = useRef(null);
   const details = useRef(null);
 
-  async function loadOverview(signal) {
+  async function loadOverview() {
+    overviewRequest.current?.abort();
+    const controller = new AbortController();
+    overviewRequest.current = controller;
+    const { signal } = controller;
     setLoading(true);
     setOverviewError('');
     try {
       const res = await fetch('/api/overview', { cache: 'no-store', signal });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error || 'Übersicht konnte nicht geladen werden.');
-      setOverview(body);
+      if (!signal.aborted) setOverview(body);
     } catch (error) {
-      if (!signal?.aborted) setOverviewError(error instanceof TypeError ? 'Der Server ist momentan nicht erreichbar.' : error.message);
+      if (!signal.aborted) setOverviewError(error instanceof TypeError ? 'Der Server ist momentan nicht erreichbar.' : error.message);
     } finally {
-      if (!signal?.aborted) setLoading(false);
+      if (!signal.aborted) setLoading(false);
+      if (overviewRequest.current === controller) overviewRequest.current = null;
+    }
+  }
+
+  async function loadSettings() {
+    settingsRequest.current?.abort();
+    const controller = new AbortController();
+    settingsRequest.current = controller;
+    setSettingsLoading(true);
+    setSettingsReadError('');
+    try {
+      const res = await fetch('/api/settings', { cache: 'no-store', signal: controller.signal });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body) throw new Error(body?.error || 'Einstellungen konnten nicht geladen werden.');
+      if (!controller.signal.aborted) setSettings(body);
+    } catch (error) {
+      if (!controller.signal.aborted) setSettingsReadError(error instanceof TypeError ? 'Der Server ist momentan nicht erreichbar.' : error.message);
+    } finally {
+      if (!controller.signal.aborted) setSettingsLoading(false);
+      if (settingsRequest.current === controller) settingsRequest.current = null;
     }
   }
 
   useEffect(() => {
-    const controller = new AbortController();
-    loadOverview(controller.signal);
-    return () => controller.abort();
+    void loadOverview();
+    void loadSettings();
+    return () => {
+      overviewRequest.current?.abort();
+      settingsRequest.current?.abort();
+      chatRequest.current?.abort();
+    };
   }, []);
 
   useEffect(() => {
@@ -130,14 +171,78 @@ export default function Home() {
     if (scroll) details.current?.scrollIntoView({ block: 'nearest' });
   }
 
+  function openSettings(event) {
+    settingsOpener.current = event.currentTarget;
+    setSettingsOpen(true);
+    setSettingsFeedback('');
+  }
+
+  function closeSettings() {
+    setSettingsOpen(false);
+    requestAnimationFrame(() => {
+      const target = settingsOpener.current?.isConnected ? settingsOpener.current : settingsButton.current;
+      target?.focus();
+    });
+  }
+
+  async function patchSettings(changes) {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(changes),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body) throw new Error(body?.error || 'Einstellungen konnten nicht gespeichert werden.');
+      setSettings(body);
+      return body;
+    } catch (error) {
+      throw error instanceof TypeError ? new Error('Der Server ist momentan nicht erreichbar.') : error;
+    }
+  }
+
+  async function dismissOnboarding() {
+    setOnboardingError('');
+    setOnboardingPending(true);
+    try {
+      await patchSettings({ onboardingDone: true });
+      setSettingsFeedback('Der Demo-Modus bleibt aktiv.');
+    } catch (error) {
+      setOnboardingError(error.message);
+    } finally {
+      setOnboardingPending(false);
+    }
+  }
+
+  function clearChat() {
+    chatRequest.current?.abort();
+    chatRequest.current = null;
+    setMessages([]);
+    setDraft('');
+    setPending(false);
+    setChatError('');
+    setProvider(null);
+  }
+
+  async function saveSettings(changes) {
+    const next = await patchSettings(changes);
+    const scopeChanged = ['mode', 'region', 'awsProfile'].some((key) => settings?.[key] !== next[key]);
+    if (settings?.scopeId !== next.scopeId) clearChat();
+    if (scopeChanged) setOverview(null);
+    void loadOverview();
+    closeSettings();
+    setSettingsFeedback('Einstellungen gespeichert.');
+  }
+
   async function sendPrompt(prompt) {
     const content = prompt.trim();
-    if (!content || chatLock.current) return;
+    if (!content || chatRequest.current || chatDisabled) return;
     if (content.length > MAX_MESSAGE_LENGTH) {
       setChatError(`Deine Frage darf höchstens ${MAX_MESSAGE_LENGTH} Zeichen enthalten.`);
       return;
     }
-    chatLock.current = true;
+    const controller = new AbortController();
+    chatRequest.current = controller;
     const previous = messages;
     const next = [...previous, { role: 'user', content }];
     setDraft('');
@@ -147,32 +252,50 @@ export default function Home() {
     try {
       const res = await fetch('/api/chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: chatHistory(next) }),
+        body: JSON.stringify({ messages: chatHistory(next), scopeId: settings.scopeId }),
+        signal: controller.signal,
       });
       const body = await res.json();
+      if (controller.signal.aborted) return;
+      if (res.status === 409) {
+        clearChat();
+        setSettings(null);
+        setOverview(null);
+        setChatError(body.error || 'Die Einstellungen haben sich geändert. Prüfe den aktuellen Modus.');
+        void loadSettings();
+        void loadOverview();
+        return;
+      }
       if (!res.ok || !body.answer) throw new Error(body.error || 'Der Assistent konnte nicht antworten.');
       setProvider(body.provider);
       setMessages([...next, { role: 'assistant', content: body.answer }]);
     } catch (error) {
+      if (controller.signal.aborted) return;
       setMessages(previous);
       setDraft(content);
       setChatError(error instanceof TypeError ? 'Der Server ist momentan nicht erreichbar.' : error.message);
     } finally {
-      chatLock.current = false;
-      setPending(false);
+      if (chatRequest.current === controller) {
+        chatRequest.current = null;
+        setPending(false);
+      }
     }
   }
 
   const config = resources.find((resource) => resource.id === active);
   const items = overview?.[active] || [];
   const detailError = overview?.errors?.[active];
-  const isDemo = overview?.mode === 'demo';
-  const hasRegion = Boolean(overview?.region);
-  const region = overview?.region || '–';
+  const dataMode = overview?.mode ?? settings?.mode;
+  const isDemo = dataMode === 'demo';
+  const region = overview?.region || settings?.region;
+  const showOnboarding = settings?.mode === 'demo' && !settings.onboardingDone;
+  const liveChatDisabled = settings?.mode === 'live' && !settings.openAIKeyConfigured;
+  const chatDisabled = !settings?.scopeId || liveChatDisabled;
 
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main">Zum Inhalt springen</a>
+      <div className="sr-only" role="status">{settingsFeedback}</div>
       <aside className="sidebar">
         <a className="brand" href="#main" aria-label="AWS Prompter, zur Übersicht">
           <span className="brand-mark"><Icon name="cube" size={23} /></span>
@@ -195,9 +318,10 @@ export default function Home() {
         <header className="toolbar">
           <div className="breadcrumbs">Arbeitsbereich <span aria-hidden="true">/</span> <strong>Übersicht</strong></div>
           <div className="toolbar-controls">
-            <span className={`mode-badge ${isDemo ? 'demo' : overview ? 'live' : ''}`}><i />{isDemo ? 'Demo-Daten' : overview ? 'Live-Daten' : loading ? 'Lädt' : 'Keine Daten'}</span>
-            {hasRegion && <span className="region-badge"><Icon name="pin" size={15} />{region}</span>}
+            <span className={`mode-badge ${isDemo ? 'demo' : dataMode === 'live' ? 'live' : ''}`}><i />{isDemo ? 'Demo-Daten' : dataMode === 'live' ? 'Live-Daten' : loading ? 'Lädt' : 'Keine Daten'}</span>
+            {region && <span className="region-badge"><Icon name="pin" size={15} />{region}</span>}
             <button className="secondary-button" onClick={() => loadOverview()} disabled={loading} type="button"><Icon className={loading ? 'spinning' : ''} name="refresh" size={16} /><span>Aktualisieren</span></button>
+            <button className="secondary-button settings-trigger" ref={settingsButton} type="button" aria-label="Einstellungen" title="Einstellungen" aria-haspopup="dialog" onClick={openSettings}><Icon name="user" size={19} /></button>
           </div>
         </header>
 
@@ -208,6 +332,20 @@ export default function Home() {
               <h1 id="overview-title">Infrastruktur im Überblick</h1>
               <p>Prüfe Ressourcen, Alarme und Backups an einem Ort.</p>
             </div>
+            {showOnboarding && (
+              <section className="onboarding-notice" aria-labelledby="onboarding-title">
+                <span className="settings-notice-icon"><Icon name="user" size={18} /></span>
+                <div className="onboarding-copy">
+                  <h2 id="onboarding-title">Willkommen im Cockpit</h2>
+                  <p>Probiere die Demo aus oder verbinde dein AWS-Konto mit Lesezugriff.</p>
+                  <div className="onboarding-actions">
+                    <button className="primary-button" type="button" onClick={openSettings} disabled={onboardingPending}>Einrichten</button>
+                    <button className="secondary-button" type="button" onClick={dismissOnboarding} disabled={onboardingPending}>{onboardingPending ? 'Speichert …' : 'Demo verwenden'}</button>
+                  </div>
+                  {onboardingError && <p className="notice error" role="alert">{onboardingError}</p>}
+                </div>
+              </section>
+            )}
             {overviewError && <p className="notice error" role="alert">{overviewError}{overview && ' Die letzte erfolgreiche Übersicht bleibt sichtbar.'}</p>}
 
             <div className="metric-grid" aria-label="Ressourcen auswählen">
@@ -243,22 +381,30 @@ export default function Home() {
           <section className="assistant-panel panel" aria-labelledby="assistant-title">
             <div className="assistant-heading"><span className="assistant-icon"><Icon name="spark" size={20} /></span><div><h2 id="assistant-title">AWS-Assistent</h2><p>{provider === 'openai' ? 'OpenAI' : provider === 'demo' || isDemo ? 'Demo-Assistent' : 'Lesezugriff'}</p></div></div>
             <div className="chat-scroll" ref={chatScroll} role="log" aria-label="Chatverlauf" aria-live="polite">
-              {messages.length === 0 ? <div className="chat-empty">
+              {liveChatDisabled ? <div className="chat-config-notice">
+                <strong>Der Live-Chat ist noch nicht eingerichtet.</strong>
+                <p>Das AWS-Dashboard funktioniert ohne OpenAI. Für den Chat brauchst du einen API-Schlüssel.</p>
+                <button className="secondary-button" type="button" onClick={openSettings}>API-Schlüssel einrichten</button>
+              </div> : !settings && settingsReadError ? <div className="chat-config-notice">
+                <strong>Die Chat-Einstellungen konnten nicht geladen werden.</strong>
+                <button className="secondary-button" type="button" onClick={openSettings}>Einstellungen prüfen</button>
+              </div> : messages.length === 0 ? <div className="chat-empty">
                 <span className="empty-icon"><Icon name="spark" size={25} /></span><h3>Was möchtest du wissen?</h3>
                 <p>Frag nach laufenden Instanzen, aktiven Alarmen oder fehlgeschlagenen Backups.</p>
-                <div className="suggestions">{suggestions.map((suggestion) => <button type="button" key={suggestion} disabled={pending} onClick={() => sendPrompt(suggestion)}>{suggestion}<Icon name="arrow" size={15} /></button>)}</div>
+                <div className="suggestions">{suggestions.map((suggestion) => <button type="button" key={suggestion} disabled={pending || chatDisabled} onClick={() => sendPrompt(suggestion)}>{suggestion}<Icon name="arrow" size={15} /></button>)}</div>
               </div> : <div className="messages">{messages.map((message, index) => <div key={index} className={`message ${message.role}`}><span>{message.role === 'assistant' ? 'AWS-Assistent' : 'Du'}</span><p>{message.content}</p></div>)}</div>}
               {pending && <p className="chat-pending">Antwort wird vorbereitet …</p>}
               {chatError && <p className="notice error chat-error" role="alert">{chatError}</p>}
             </div>
             <form className="chat-form" onSubmit={(event) => { event.preventDefault(); sendPrompt(draft); }}>
               <label className="sr-only" htmlFor="prompt">Frage zum AWS-Konto</label>
-              <div className="prompt-box"><input id="prompt" maxLength={MAX_MESSAGE_LENGTH} autoComplete="off" placeholder="Frage stellen …" value={draft} onChange={(event) => setDraft(event.target.value)} disabled={pending} /><button type="submit" disabled={!draft.trim() || pending} aria-label="Frage senden"><Icon name="up" size={19} /></button></div>
+              <div className="prompt-box"><input id="prompt" maxLength={MAX_MESSAGE_LENGTH} autoComplete="off" placeholder={liveChatDisabled ? 'API-Schlüssel fehlt' : 'Frage stellen …'} value={draft} onChange={(event) => setDraft(event.target.value)} disabled={pending || chatDisabled} /><button type="submit" disabled={!draft.trim() || pending || chatDisabled} aria-label="Frage senden"><Icon name="up" size={19} /></button></div>
               <p><Icon name="shield" size={12} />Der Assistent ändert keine AWS-Ressourcen.</p>
             </form>
           </section>
         </div>
       </main>
+      {settingsOpen && <SettingsDialog settings={settings} loading={settingsLoading} loadError={settingsReadError} onReload={loadSettings} onSave={saveSettings} onClose={closeSettings} />}
     </div>
   );
 }

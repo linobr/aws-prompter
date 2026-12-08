@@ -1,11 +1,45 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFile } from 'node:fs/promises';
-import { getOverview } from '../lib/aws.mjs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createClients, getOverview } from '../lib/aws.mjs';
 
 const now = new Date('2026-12-08T20:00:00Z');
 const live = { AWS_PROMPTER_MODE: 'live', AWS_REGION: 'eu-central-1' };
 const noRows = { send: async () => ({}) };
+
+test('an app-selected AWS profile takes precedence for the AWS clients without changing the process profile', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'aws-prompter-profile-'));
+  const settings = {
+    AWS_PROFILE: 'existing-profile',
+    AWS_CONFIG_FILE: join(directory, 'config'),
+    AWS_SHARED_CREDENTIALS_FILE: join(directory, 'credentials'),
+  };
+  const prior = Object.fromEntries(Object.keys(settings).map((key) => [key, process.env[key]]));
+  await writeFile(settings.AWS_CONFIG_FILE, '', { mode: 0o600 });
+  await writeFile(settings.AWS_SHARED_CREDENTIALS_FILE, [
+    '[existing-profile]', 'aws_access_key_id = fixture-existing', 'aws_secret_access_key = fixture-existing-secret',
+    '[app-profile]', 'aws_access_key_id = fixture-app', 'aws_secret_access_key = fixture-app-secret',
+  ].join('\n'), { mode: 0o600 });
+  Object.assign(process.env, settings);
+  const clients = createClients('eu-west-1', 'app-profile');
+  try {
+    for (const client of Object.values(clients)) {
+      const credentials = await client.config.credentials();
+      assert.equal(credentials.accessKeyId, 'fixture-app');
+      assert.equal(await client.config.region(), 'eu-west-1');
+    }
+    assert.equal(process.env.AWS_PROFILE, 'existing-profile');
+  } finally {
+    Object.values(clients).forEach((client) => client.destroy());
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('demo never reads the AWS clients and uses clearly synthetic, current dates', async () => {
   let calls = 0;
