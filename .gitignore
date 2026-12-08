@@ -1,0 +1,8 @@
+node_modules/
+.next/
+.aws-prompter/
+coverage/
+*.log
+.env*
+!.env.example
+.DS_Store
